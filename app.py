@@ -4,6 +4,7 @@ import re
 import json
 import hashlib
 import logging
+import csv
 from typing import Optional, Dict, Any, List
 
 import streamlit as st
@@ -107,6 +108,7 @@ def extract_text_from_image_bytes(img_bytes: bytes) -> str:
         logger.exception("Image OCR failed")
         return ""
 
+
 def try_parse_json(text: str) -> Optional[Dict[str, Any]]:
     """Attempt to find and parse a JSON object inside text.
 
@@ -165,6 +167,7 @@ def normalize_values(values: List[Any]) -> List[float]:
             normalized.append(0.0)
     return normalized
 
+
 # Process uploaded files
 def process_uploaded_files(files):
     extracted = []
@@ -204,6 +207,7 @@ def process_uploaded_files(files):
                 previews.append((name, "binary", "(binary file - no preview)"))
 
     return "\n\n".join(extracted), previews
+
 
 # Extract notes once and store in session
 notes_text, file_previews = process_uploaded_files(uploaded_files)
@@ -294,6 +298,46 @@ def render_chart_from_json(spec: Dict[str, Any]):
         logger.exception("Chart rendering failed")
         st.error("Could not render chart from the assistant's output.")
 
+
+# ---------- Export helpers for questions ----------
+def export_questions_json(items: List[Dict[str, Any]]) -> str:
+    return json.dumps({"items": items}, indent=2, ensure_ascii=False)
+
+
+def export_questions_csv(items: List[Dict[str, Any]]) -> str:
+    # Create CSV with columns: id, question, ideal_answer, type, difficulty, options(json)
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["id", "question", "ideal_answer", "type", "difficulty", "options"])
+    for it in items:
+        opts = it.get("options")
+        opts_json = json.dumps(opts, ensure_ascii=False) if opts is not None else ""
+        writer.writerow([
+            it.get("id", ""),
+            it.get("question", ""),
+            it.get("ideal_answer", ""),
+            it.get("type", ""),
+            it.get("difficulty", ""),
+            opts_json,
+        ])
+    return output.getvalue()
+
+
+def export_questions_anki_csv(items: List[Dict[str, Any]]) -> str:
+    # Anki CSV uses front,back columns. We'll put question as front and ideal_answer+explanation as back.
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["Front", "Back"])
+    for it in items:
+        front = it.get("question", "")
+        back = it.get("ideal_answer", "")
+        explanation = it.get("explanation")
+        if explanation:
+            back = back + "\n\nExplanation:\n" + str(explanation)
+        writer.writerow([front, back])
+    return output.getvalue()
+
+
 # ---------- UI modes: Chat & Quiz (clean layout) ----------
 if mode == "Chat":
     st.subheader("Chat Mode — Ask Bikesh anything about your notes")
@@ -347,6 +391,31 @@ elif mode == "Quiz":
     else:
         st.info("No notes extracted from uploaded files. Upload or paste notes to generate quizzes.")
 
+    with st.expander("Prompt templates & examples", expanded=False):
+        st.markdown(
+            """
+            **Structured generation (recommended)**
+
+            Prompt example:
+
+            ```text
+            Analyze the notes and return JSON in this exact format:
+            {"items": [ {"id":1, "type":"mcq", "difficulty":"medium", "question":"...", "options":["A","B","C","D"], "ideal_answer":"B", "explanation":"..."} ] }
+            Only use content from the notes. If answer is not in notes, don't invent it.
+            ```
+
+            **Evaluation example**
+
+            ```text
+            Notes: <summary or relevant chunks>
+            Question: <question text>
+            Student answer: <student text>
+
+            Return JSON: {"verdict":"Correct|Partially Correct|Incorrect","score":0-100,"feedback":"...","ideal_answer":"..."}
+            ```
+            """
+        )
+
     if st.button("Analyze Notes & Create ALL Questions"):
         if not st.session_state.notes_content.strip():
             st.warning("No notes to analyze. Please upload files or paste notes.")
@@ -373,6 +442,17 @@ elif mode == "Quiz":
     if st.session_state.questions:
         total = len(st.session_state.questions)
         idx = st.session_state.current_index
+
+        # Export area (download buttons)
+        with st.expander("Export / Download Questions", expanded=False):
+            items = st.session_state.questions
+            json_str = export_questions_json(items)
+            csv_str = export_questions_csv(items)
+            anki_str = export_questions_anki_csv(items)
+
+            st.download_button("Download JSON", data=json_str, file_name="questions.json", mime="application/json")
+            st.download_button("Download CSV", data=csv_str, file_name="questions.csv", mime="text/csv")
+            st.download_button("Download Anki CSV (Front,Back)", data=anki_str, file_name="questions_anki.csv", mime="text/csv")
 
         if idx < total:
             st.progress(idx / total)
