@@ -1,104 +1,59 @@
 import streamlit as st
 import google.generativeai as genai
 
-st.set_page_config(page_title="Comprehensive Note Quizzer", page_icon="📝", layout="centered")
-st.title("📝 Note-Analyzing AI Quizzer")
+st.set_page_config(page_title="AI Chat & Quizzer", layout="wide")
+st.title("💬 Note-Analyzing AI Chat")
 
-# Sidebar for API Key & Notes
-st.sidebar.header("Settings")
-api_key = st.sidebar.text_input("Enter Gemini API Key:", type="password")
+# Sidebar for API Key & File Uploads
+with st.sidebar:
+    st.header("Settings & Uploads")
+    api_key = st.text_input("Enter Gemini API Key", type="password")
+    
+    # File uploader for images, PDFs, and text
+    uploaded_files = st.file_uploader(
+        "Upload study materials (PDF, TXT, Images)", 
+        type=["pdf", "txt", "png", "jpg", "jpeg"], 
+        accept_multiple_files=True
+    )
 
-if api_key:
-    genai.configure(api_key=api_key)
-    # Using Gemini 1.5 Flash for speed and long notes context
-    model = genai.GenerativeModel('gemini-1.5-flash')
+if not api_key:
+    st.warning("Please enter your Gemini API key in the sidebar to start.")
+    st.stop()
 
-    # Session State Setup
-    if "questions" not in st.session_state:
-        st.session_state.questions = []
-    if "current_index" not in st.session_state:
-        st.session_state.current_index = 0
-    if "notes_content" not in st.session_state:
-        st.session_state.notes_content = ""
+# Configure Gemini
+genai.configure(api_key=api_key)
+model = genai.GenerativeModel("gemini-1.5-flash")
 
-    st.sidebar.header("Your Study Material")
-    notes_input = st.sidebar.text_area("Paste your full notes here:", height=250)
+# Initialize chat history
+if "messages" not in st.session_state:
+    st.session_state.messages = []
 
-    if st.sidebar.button("Analyze Notes & Create ALL Questions"):
-        if notes_input.strip():
-            st.session_state.notes_content = notes_input
-            with st.spinner("Analyzing notes line-by-line... Generating every possible question."):
-                prompt = f"""
-                Analyze the provided notes thoroughly. Generate an EXHAUSTIVE list of study questions covering EVERY SINGLE detail, definition, concept, formula, and factual point in these notes. 
-                
-                DO NOT skip anything. Generate as many questions as necessary to cover 100% of the material.
+# Display previous chat messages
+for message in st.session_state.messages:
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
 
-                Format the output ONLY as a numbered list where each question starts on a new line with its number (e.g., 1. What is...).
+# Chat input at the bottom
+if prompt := st.chat_input("Ask a question or request quiz questions..."):
+    # Append user message
+    st.session_state.messages.append({"role": "user", "content": prompt})
+    with st.chat_message("user"):
+        st.markdown(prompt)
 
-                Notes:
-                {st.session_state.notes_content}
-                """
-                response = model.generate_content(prompt)
-                
-                # Extract numbered questions
-                lines = response.text.strip().split("\n")
-                raw_questions = [line.strip() for line in lines if line.strip() and line[0].isdigit()]
-                
-                if raw_questions:
-                    st.session_state.questions = raw_questions
-                    st.session_state.current_index = 0
-                    st.sidebar.success(f"Generated {len(raw_questions)} total questions!")
-                else:
-                    st.sidebar.error("Could not parse questions. Try clicking again.")
-        else:
-            st.sidebar.warning("Please paste your notes first.")
+    # Process files if attached
+    file_contents = []
+    if uploaded_files:
+        for file in uploaded_files:
+            if file.type == "text/plain":
+                file_contents.append(file.read().decode("utf-8"))
 
-    # Main Quiz Interface
-    if st.session_state.questions:
-        total = len(st.session_state.questions)
-        idx = st.session_state.current_index
+    # Construct prompt with file context
+    full_prompt = prompt
+    if file_contents:
+        full_prompt += "\n\nContext from files:\n" + "\n".join(file_contents)
 
-        if idx < total:
-            st.progress((idx) / total)
-            st.subheader(f"Question {idx + 1} of {total}")
-            current_q = st.session_state.questions[idx]
-            st.info(f"**{current_q}**")
-
-            user_answer = st.text_area("Your Answer:", key=f"ans_{idx}")
-
-            col1, col2 = st.columns([1, 1])
-            
-            if col1.button("Check Answer"):
-                if user_answer.strip():
-                    with st.spinner("Evaluating your answer against notes..."):
-                        eval_prompt = f"""
-                        Notes Context:
-                        {st.session_state.notes_content}
-
-                        Question: {current_q}
-                        Student Answer: {user_answer}
-
-                        Evaluate the answer based ONLY on the notes. 
-                        1. State clearly if it is Correct, Partially Correct, or Incorrect.
-                        2. Provide concise constructive feedback.
-                        3. State the complete ideal answer based on the notes.
-                        """
-                        feedback = model.generate_content(eval_prompt)
-                        st.markdown("### Feedback:")
-                        st.write(feedback.text)
-                else:
-                    st.warning("Please type an answer first.")
-
-            if col2.button("Next Question ▶️"):
-                st.session_state.current_index += 1
-                st.rerun()
-        else:
-            st.success("🎉 You have completed ALL questions generated from your notes!")
-            if st.button("Restart Quiz"):
-                st.session_state.current_index = 0
-                st.rerun()
-    else:
-        st.write("👈 Open the sidebar menu, paste your notes, and click **Analyze Notes & Create ALL Questions** to begin!")
-else:
-    st.warning("Please enter your Gemini API key in the sidebar menu to get started.")
-              
+    # Generate response from Gemini
+    with st.chat_message("assistant"):
+        response = model.generate_content(full_prompt)
+        st.markdown(response.text)
+        st.session_state.messages.append({"role": "assistant", "content": response.text})
