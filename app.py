@@ -18,8 +18,6 @@ except Exception:
     Image = None
     pytesseract = None
 
-import matplotlib.pyplot as plt
-
 st.set_page_config(page_title="AI Chat & Quizzer", page_icon="🧠", layout="wide")
 st.title("💬 Note-Analyzing AI Chat & Quizzer")
 
@@ -161,6 +159,13 @@ def try_parse_json(text: str):
 # Chart renderer
 def render_chart_from_json(spec: dict):
     try:
+        # Lazy import so missing matplotlib doesn't crash the whole app
+        try:
+            import matplotlib.pyplot as plt
+        except Exception:
+            st.error("matplotlib is not installed — chart rendering is disabled.")
+            return
+
         ctype = spec.get("chart_type", "bar")
         data = spec.get("data", {})
         labels = data.get("labels") or data.get("x")
