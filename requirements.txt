@@ -1,2 +1,7 @@
 streamlit
 google-generativeai
+matplotlib
+pymupdf
+pillow
+pytesseract
+matplotlib-inline
