@@ -1,6 +1,7 @@
 import io
 import json
 import re
+import traceback
 
 import streamlit as st
 import google.generativeai as genai
@@ -24,7 +25,14 @@ st.title("💬 Note-Analyzing AI Chat & Quizzer")
 # Sidebar: settings, mode, uploads
 with st.sidebar:
     st.header("Settings & Uploads")
-    api_key = st.text_input("Enter Gemini API Key", type="password")
+    # Support reading key from Streamlit secrets if present
+    default_key = ""
+    try:
+        default_key = st.secrets.get("GEMINI_API_KEY", "")
+    except Exception:
+        default_key = ""
+
+    api_key = st.text_input("Enter Gemini API Key", type="password", value=default_key)
     mode = st.radio("Mode", ("Chat", "Quiz"))
 
     uploaded_files = st.file_uploader(
@@ -45,7 +53,48 @@ if not api_key:
 
 # Configure Gemini model
 genai.configure(api_key=api_key)
-model = genai.GenerativeModel("gemini-1.5-flash")
+# You can change the model string if you don't have access to gemini-1.5-flash
+MODEL_NAME = "gemini-1.5-flash"
+model = genai.GenerativeModel(MODEL_NAME)
+
+# Helper: safe wrapper for model generation with diagnostics
+def safe_generate(prompt: str):
+    """Call model.generate_content and show helpful diagnostics on failure.
+
+    Returns the response object on success, or None on failure.
+    """
+    try:
+        response = model.generate_content(prompt)
+        return response
+    except Exception as e:
+        # Surface the error and full traceback in the app UI so you can debug.
+        st.error("API call to Generative AI failed — see details below.")
+        st.markdown("**Error:**")
+        st.text(repr(e))
+        st.markdown("**Traceback:**")
+        st.text(traceback.format_exc())
+
+        # Add quick guidance to resolve common causes
+        st.info(
+            "Common causes: invalid/expired API key, the model name is not available to your project, the Generative AI API is not enabled, or billing is not set up."
+        )
+        st.info(
+            "Recommended checks: 1) Verify API key (use Streamlit secrets or env var). 2) In GCP Console, enable the Generative AI API and ensure billing is active. 3) Confirm your account has access to the model name used."
+        )
+
+        # Optionally try a lightweight connectivity check if possible
+        try:
+            # Some SDKs provide a models listing — guard this in try/except
+            if hasattr(genai, "list_models"):
+                try:
+                    models = genai.list_models()
+                    st.write("Available models (sample):", json.dumps(models[:10], default=str))
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        return None
 
 # Helpers for extracting text
 @st.cache_data
@@ -223,16 +272,19 @@ if mode == "Chat":
         with st.chat_message("assistant"):
             # Combine hint and user prompt
             model_prompt = system_hint + "\nUser request:\n" + full_prompt
-            response = model.generate_content(model_prompt)
-            text = response.text
-            st.markdown(text)
-            st.session_state.messages.append({"role": "assistant", "content": text})
+            response = safe_generate(model_prompt)
+            if response is not None:
+                text = response.text
+                st.markdown(text)
+                st.session_state.messages.append({"role": "assistant", "content": text})
 
-            # Try to parse JSON for chart rendering
-            spec = try_parse_json(text)
-            if spec:
-                st.success("Detected chart specification in assistant response — rendering below.")
-                render_chart_from_json(spec)
+                # Try to parse JSON for chart rendering
+                spec = try_parse_json(text)
+                if spec:
+                    st.success("Detected chart specification in assistant response — rendering below.")
+                    render_chart_from_json(spec)
+            else:
+                st.error("Failed to get assistant response. See diagnostics above.")
 
 elif mode == "Quiz":
     st.subheader("Quiz Mode — Generate and Evaluate Questions from your notes")
@@ -249,15 +301,18 @@ elif mode == "Quiz":
         else:
             with st.spinner("Generating exhaustive list of questions from notes..."):
                 prompt = f"Analyze the provided notes thoroughly and generate an exhaustive numbered list of study questions covering all details.\n\nNotes:\n{st.session_state.notes_content}"
-                response = model.generate_content(prompt)
-                lines = response.text.strip().splitlines()
-                raw_questions = [line.strip() for line in lines if line.strip() and re.match(r"^\d+\.", line.strip())]
-                if raw_questions:
-                    st.session_state.questions = raw_questions
-                    st.session_state.current_index = 0
-                    st.success(f"Generated {len(raw_questions)} questions.")
+                response = safe_generate(prompt)
+                if response is not None:
+                    lines = response.text.strip().splitlines()
+                    raw_questions = [line.strip() for line in lines if line.strip() and re.match(r"^\d+\.", line.strip())]
+                    if raw_questions:
+                        st.session_state.questions = raw_questions
+                        st.session_state.current_index = 0
+                        st.success(f"Generated {len(raw_questions)} questions.")
+                    else:
+                        st.error("Could not parse questions from model output. Try again or reduce note size.")
                 else:
-                    st.error("Could not parse questions from model output. Try again or reduce note size.")
+                    st.error("Failed to generate questions. See diagnostics above.")
 
     # Show quiz if available
     if st.session_state.questions:
@@ -283,9 +338,12 @@ elif mode == "Quiz":
                             "2) Provide concise constructive feedback.\n"
                             "3) Provide the complete ideal answer based on the notes."
                         )
-                        feedback = model.generate_content(eval_prompt)
-                        st.markdown("### Feedback:")
-                        st.write(feedback.text)
+                        feedback = safe_generate(eval_prompt)
+                        if feedback is not None:
+                            st.markdown("### Feedback:")
+                            st.write(feedback.text)
+                        else:
+                            st.error("Failed to evaluate answer. See diagnostics above.")
                 else:
                     st.warning("Please type an answer first.")
 
